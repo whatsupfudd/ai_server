@@ -29,6 +29,7 @@ import qualified Service.DbOps as Sdb
 
 
 import Service.Types
+import Service.Http (noRedirects)
 import Control.Concurrent (threadDelay)
 
 spanInvocation :: ServiceContext -> Rq.InvokeRequest -> Rr.InvokeResponse -> IO (Either String [ServiceResult])
@@ -70,27 +71,27 @@ handleRequestFor srvCtxt request =
     "text_to_speech" -> do
       case Ae.fromJSON request.parameters :: Ae.Result ParamContainer of
         Ae.Error err -> do
-          putStrLn $ "Error parsing parameters: " <> err
+          pure ()
           pure $ Left "Error parsing parameters"
         Ae.Success paramContainer -> do
-          putStrLn $ "Parameters: " <> show paramContainer
+          pure ()
           let
             voiceID = case L.find (\p -> p.name == "voice") paramContainer.params of
               Just (ParameterValue _ voiceID) -> unpack voiceID
               Nothing -> "41db41746b9c4bd18053c2bfc213b476"
           case Ae.fromJSON request.content :: Ae.Result Text of
             Ae.Error err -> do
-              putStrLn $ "Error parsing content: " <> err
+              pure ()
               pure $ Left "Error parsing content"
             Ae.Success line -> do
-              putStrLn $ "Content: " <> show line
+              pure ()
               let requestObject = Ae.object [
                     "text" Ae..= line
                     , "reference_id" Ae..= voiceID
                     , "format" Ae..= ("mp3" :: Text)
                     ]
                   modelID = voiceID
-              manager <- Hc.newManager Hct.tlsManagerSettings
+              manager <- pure srvCtxt.httpManager
               initialRequest <- Hc.parseRequest "https://api.fish.audio/v1/tts"
               let request = initialRequest {
                   Hc.method = "POST"
@@ -106,7 +107,8 @@ handleRequestFor srvCtxt request =
               assetEid <- Uu.nextRandom
               let
                 newAsset = S3.prepareNewAsset assetEid "FishAudio" "audio/mp3"
-              rezA <- S3.insertNewAsset srvCtxt.dbPool srvCtxt.s3Conn manager request newAsset 
+              storage <- requireStorage srvCtxt
+              rezA <- S3.insertNewAsset srvCtxt.dbPool storage manager (noRedirects request) newAsset 
               case rezA of
                 Left err -> 
                   let

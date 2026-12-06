@@ -25,6 +25,7 @@ import Servant.API.Generic ((:-), ToServantApi, ToServant)
 import Servant.Multipart (defaultMultipartOptions, MultipartOptions (..), Tmp, Mem)
 
 import Network.Wai (Application)
+import qualified Network.HTTP.Client as Hc
 import Network.Wai.Parse (setMaxRequestKeyLength, defaultParseRequestBodyOptions, setMaxRequestFileSize, setMaxRequestFilesSize)
 import Network.Wai.Middleware.RequestLogger (logStdout)
 
@@ -53,8 +54,8 @@ endpointsProxy :: Proxy MainApi
 endpointsProxy = Proxy
 
 
-launchServant ::  Rt.RunOptions -> Pool -> IO Application
-launchServant rtOpts pgPool = do
+launchServant :: Rt.RunOptions -> Pool -> Hc.Manager -> IO Application
+launchServant rtOpts pgPool manager = do
   putStrLn $ "@[launchServant] starting, confFile: " <> show rtOpts.jwkConfFile <> "."
   -- TODO: figure out how to turn off JWT authentication.
   jwtKey <- maybe tmpJWK readJWK rtOpts.jwkConfFile
@@ -83,8 +84,8 @@ launchServant rtOpts pgPool = do
     apiContextP = Proxy :: Proxy '[CookieSettings, JWTSettings]
 
     middlewares = case rtOpts.corsPolicy of
-      Nothing -> linkUp $ id :| [ logStdout ]
-      Just aPolicy -> linkUp $ id :| [ logStdout, setCorsPolicy aPolicy ]
+      Nothing -> linkUp $ id :| []
+      Just aPolicy -> linkUp $ id :| [ setCorsPolicy aPolicy ]
 
 
   eiServiceDefs <- Srv.getServiceDefs pgPool
@@ -99,23 +100,12 @@ launchServant rtOpts pgPool = do
               , pgPool_Ctxt = pgPool
               , s3Storage_Ctxt = s3Storage
               , serviceDefs_Ctxt = serviceDefs
+              , httpManager_Ctxt = manager
             }
         -- TODO: add state to the handler if running with RWST.
         server = hoistServerWithContext endpointsProxy apiContextP (apiAsHandler appEnv) serverApiT
       in do
-      putStrLn $ "@[launchServant] got service definitions: " <> show serviceDefs
-      case Mp.lookup "elevenlabs" serviceDefs of
-        Nothing -> putStrLn "@[launchServant] no elevenlabs."
-        Just acctInfo -> do
-          -- putStrLn $ "@[launchServant] got service id: " <> show acctInfo.id
-          eiServiceAccess <- Srv.getServiceAccess pgPool acctInfo.id "-system"
-          case eiServiceAccess of
-            Left errMsg -> error $ "@[launchServant] getServiceAccess err: " <> errMsg
-            Right mbAcctAccess -> do
-              case mbAcctAccess of
-                Nothing -> putStrLn "@[launchServant] no access."
-                Just (idlabel, secret) ->
-                  putStrLn $ "@[launchServant] got service access: " <> show idlabel
+      putStrLn "@[launchServant] service catalogue loaded"
       case s3Storage of
         Nothing -> putStrLn "@[serveApi] no s3 storage configured."
         Just aConn -> do

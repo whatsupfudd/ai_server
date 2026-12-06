@@ -13,6 +13,7 @@ import qualified Data.Vector as Vc
 import GHC.Generics (Generic)
 
 import Hasql.Pool (Pool)
+import qualified Network.HTTP.Client as Hc
 
 import qualified Data.Aeson as Ae
 import qualified Data.Aeson.KeyMap as Ak
@@ -100,16 +101,15 @@ data ServiceContext = ServiceContext {
     , functionD :: FunctionDescription
     , apiKey :: Bs.ByteString
     , dbPool :: Pool
-    , s3Conn :: S3.S3Conn
+    , s3Conn :: Maybe S3.S3Conn
+    , httpManager :: Hc.Manager
   }
 
 instance Show ServiceContext where
-  show srvCtxt =
-    "ServiceContext { label = " <> show srvCtxt.label
-      <> ", apiKey = " <> show srvCtxt.apiKey
-      <> ", s3Conn.bucket = " <> show srvCtxt.s3Conn.bucketCn
-      <> " }"
+  show _ = "ServiceContext { <redacted> }"
 
+requireStorage :: ServiceContext -> IO S3.S3Conn
+requireStorage ctx = maybe (ioError (userError "asset storage unavailable")) pure ctx.s3Conn
 
 data KnownServices =
   ClaudeAIIP

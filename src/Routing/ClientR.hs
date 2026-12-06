@@ -6,6 +6,7 @@
 module Routing.ClientR where
 
 import Data.ByteString (ByteString)
+import qualified Data.Aeson as Ae
 import Data.Text (Text)
 import Data.UUID (UUID)
 
@@ -58,6 +59,7 @@ newtype RepeatRoutes route = RepeatRoutes {
 
 data InvokeRoutes route = InvokeRoutes {
   getResource :: route :- "resource" :> ReqBody '[JSON] Rq.ResourceRequest :> Post '[JSON] Rr.InvokeResponse
+  , structured :: route :- "structured" :> ReqBody '[JSON] Ae.Value :> Post '[JSON] Ae.Value
   , getResponse :: route :- "response" :> QueryParam "tid" UUID :> QueryParam' '[Optional] "mode" Text :> Get '[JSON] Rr.InvokeResponse
   , invokeService :: route :- ReqBody '[JSON] Rq.InvokeRequest :> Post '[JSON] Rr.InvokeResponse
   }

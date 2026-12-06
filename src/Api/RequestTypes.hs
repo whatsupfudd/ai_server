@@ -20,9 +20,12 @@ data LoginForm = LoginForm {
     username :: Text
     , secret :: Text
   }
-  deriving stock (Eq, Show, Generic)
+  deriving stock (Eq, Generic)
   deriving anyclass (ToJSON, FromJSON)
 
+
+instance Show LoginForm where
+  show _ = "LoginForm { <redacted> }"
 
 newtype LoginRequest = SimpleLR LoginForm
 
@@ -32,8 +35,10 @@ data UpdatePassword = UpdatePassword {
     username :: Text
   , oldSecret :: Text
   , newSecret :: Text
-  } deriving (Show, Eq, Generic, FromJSON, ToJSON)
+  } deriving (Eq, Generic, FromJSON, ToJSON)
 
+instance Show UpdatePassword where
+  show _ = "UpdatePassword { <redacted> }"
 
 newtype UpdatePreferences = UpdatePreferences { 
     preferences :: Value

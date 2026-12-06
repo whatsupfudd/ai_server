@@ -29,6 +29,7 @@ import qualified Service.DbOps as Sdb
 
 
 import Service.Types
+import Service.Http (noRedirects)
 import Control.Concurrent (threadDelay)
 
 spanInvocation :: ServiceContext -> Rq.InvokeRequest -> Rr.InvokeResponse -> IO (Either String [ServiceResult])
@@ -74,27 +75,27 @@ handleRequestFor srvCtxt request =
     "text_to_speech" -> do
       case Ae.fromJSON request.parameters :: Ae.Result ParamContainer of
         Ae.Error err -> do
-          putStrLn $ "Error parsing parameters: " <> err
+          pure ()
           pure $ Left "Error parsing parameters"
         Ae.Success paramContainer -> do
-          putStrLn $ "Parameters: " <> show paramContainer
+          pure ()
           let
             voiceID = case L.find (\p -> p.name == "voice") paramContainer.params of
               Just (ParameterValue _ voiceID) -> unpack voiceID
               Nothing -> "JBFqnCBsd6RMkjVDRZzb"
           case Ae.fromJSON request.content :: Ae.Result Text of
             Ae.Error err -> do
-              putStrLn $ "Error parsing content: " <> err
+              pure ()
               pure $ Left "Error parsing content"
             Ae.Success line -> do
-              putStrLn $ "Content: " <> show line
+              pure ()
               let requestObject = Ae.object [
                     "text" Ae..= line
                     , "model_id" Ae..= ("eleven_v3" :: Text)
                     ]
                   modelID = voiceID
                   outputFormat = "mp3_44100_128"
-              manager <- Hc.newManager Hct.tlsManagerSettings
+              manager <- pure srvCtxt.httpManager
               initialRequest <- Hc.parseRequest $ "https://api.elevenlabs.io/v1/text-to-speech/" <> modelID <> "?output_format=" <> outputFormat
               let request = initialRequest {
                   Hc.method = "POST"
@@ -106,7 +107,8 @@ handleRequestFor srvCtxt request =
               assetEid <- Uu.nextRandom
               let
                 newAsset = S3.prepareNewAsset assetEid "ElevenLabs" "audio/mp3"
-              rezA <- S3.insertNewAsset srvCtxt.dbPool srvCtxt.s3Conn manager request newAsset
+              storage <- requireStorage srvCtxt
+              rezA <- S3.insertNewAsset srvCtxt.dbPool storage manager (noRedirects request) newAsset
               case rezA of
                 Left err ->
                   let
@@ -118,26 +120,26 @@ handleRequestFor srvCtxt request =
                   -- putStrLn $ "Asset inserted: " <> show updAsset
                   pure . Right $ [ AssetSR updAsset ]
     "list_voices" -> do
-      manager <- Hc.newManager Hct.tlsManagerSettings
+      manager <- pure srvCtxt.httpManager
       initialRequest <- Hc.parseRequest "https://api.elevenlabs.io/v2/voices"
       let request = initialRequest {
           Hc.method = "GET"
           , Hc.requestHeaders = [("xi-api-key", srvCtxt.apiKey)]
           }
-      response <- Hc.httpLbs request manager
+      response <- Hc.httpLbs (noRedirects request) manager
       case Hs.statusCode response.responseStatus of
         200 ->
           pure . Right $ [ TextReplySR JsonRK . T.decodeUtf8 $ Lbs.toStrict response.responseBody ]
         _ ->
           pure . Left $ "@[handleRequestFor] list_voices err: " <> (show . Hs.statusCode) response.responseStatus
     "list_models" -> do
-      manager <- Hc.newManager Hct.tlsManagerSettings
+      manager <- pure srvCtxt.httpManager
       initialRequest <- Hc.parseRequest "https://api.elevenlabs.io/v1/models"
       let request = initialRequest {
           Hc.method = "GET"
           , Hc.requestHeaders = [("xi-api-key", srvCtxt.apiKey)]
           }
-      response <- Hc.httpLbs request manager
+      response <- Hc.httpLbs (noRedirects request) manager
       case Hs.statusCode response.responseStatus of
         200 ->
           pure . Right $ [ TextReplySR JsonRK . T.decodeUtf8 $ Lbs.toStrict response.responseBody ]

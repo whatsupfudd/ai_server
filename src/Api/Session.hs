@@ -41,7 +41,7 @@ loginUser request = do
   eiRez <- authorizeNewSession dbPool jwtInfo request (secondsToDiffTime 86400)
   case eiRez of
     Left errMsg -> do
-      liftIO $ putStrLn $ "@[loginReq] authorizeNewSession err: " <> errMsg
+      liftIO $ putStrLn "@[loginReq] session creation failed"
       pure . ErrorLR $ "@[loginReq] problem with authorizeNewSession."
     Right authRez ->
       pure authRez
@@ -53,14 +53,13 @@ authorizeNewSession dbPool jwtInfo lForm sessionDuration = do
   case rezA of
     Left err -> pure . Left $ "@[authorizeNewSession] authUserFromNameSecret err: " <> err
     Right Nothing -> do
-      liftIO $ putStrLn $ "@[loginReq] authorizeNewSession no user found: " <> unpack lForm.username <> "."
-      pure . Right . UnauthorizedLR $ "@[loginReq] invalid credentials for " <> unpack lForm.username <> "."
+      pure . Right . UnauthorizedLR $ "Invalid credentials"
     Right (Just (uid, eid)) -> do
       now <- liftIO getCurrentTime
       let
-        sessionDuration = addUTCTime (365 * 24 * 60 * 60) now
-        clientInfo = ClientInfo uid eid sessionDuration
-      rezC <- liftIO $ makeJWT clientInfo jwtInfo Nothing
+        expiresAt = addUTCTime (realToFrac sessionDuration) now
+        clientInfo = ClientInfo uid eid expiresAt
+      rezC <- liftIO $ makeJWT clientInfo jwtInfo (Just expiresAt)
       case rezC of
         Left err -> pure . Left $ "@[authorizeNewSession] makeJWT err: " <> show err
         Right token -> do
@@ -73,12 +72,12 @@ authorizeNewSession dbPool jwtInfo lForm sessionDuration = do
 
 validateUser :: Pool -> JWTSettings -> Lbs.ByteString -> IO (AuthResult ClientInfo)
 validateUser dbPool jwtInfo token = do
-  liftIO $ putStrLn $ "@[validateUser] token: " <> show token
+  pure ()
   eiClientInfo <- jwtDecode jwtInfo token
   case eiClientInfo of
     Left err -> pure Indefinite
     Right clientInfo -> do
-      liftIO $ putStrLn $ "@[validateUser] clientInfo: " <> show clientInfo
+      pure ()
       pure $ Authenticated clientInfo
 
 

@@ -40,6 +40,7 @@ import Servant.API ((:>), ReqBody, JSON, Capture, Post, Get)
 import Servant.API.ContentTypes (Accept (..), MimeRender (..), PlainText)
 
 import Hasql.Pool (Pool)
+import qualified Network.HTTP.Client as Hc
 
 import qualified Options.Runtime as Rt
 import qualified Assets.Types as S3
@@ -78,9 +79,12 @@ data SessionItems = SessionItems {
     , connID :: Int32
     , jwt :: Text
   }
-  deriving stock (Show, Generic)
+  deriving stock (Generic)
   deriving anyclass (ToJSON)
 
+
+instance Show SessionItems where
+  show _ = "SessionItems { <redacted> }"
 
 -- type instance BasicAuthCfg = BasicAuthData -> IO (AuthResult ClientInfo)
 
@@ -106,6 +110,7 @@ data AppEnv = AppEnv {
     , pgPool_Ctxt :: Pool
     , s3Storage_Ctxt :: Maybe S3.S3Conn
     , serviceDefs_Ctxt :: Mp.Map Text Srv.TopDescription
+    , httpManager_Ctxt :: Hc.Manager
   }
 
 
@@ -113,6 +118,8 @@ data AppEnv = AppEnv {
 data ApiError =
   DoesNotExistAE Text
   | InternalErrorAE Text
+  | StructuredBadRequestAE Text
+  | StructuredConflictAE Text
   | UnauthorizedAE
   | UnknownSituationAE Text
   deriving stock (Generic, Show, Eq)
@@ -124,6 +131,8 @@ asServantError error =
   case error of
     DoesNotExistAE  msg-> err404 { errBody = Lbs.fromStrict . encodeUtf8 $ msg }
     InternalErrorAE msg -> err500 { errBody = Lbs.fromStrict . encodeUtf8 $ msg }
+    StructuredBadRequestAE msg -> err400 { errBody = Lbs.fromStrict . encodeUtf8 $ msg }
+    StructuredConflictAE msg -> err409 { errBody = Lbs.fromStrict . encodeUtf8 $ msg }
     UnauthorizedAE -> err401 { errBody = "Unauthorized access." }
     UnknownSituationAE msg -> err500 { errBody = Lbs.fromStrict . encodeUtf8 $ msg }
 

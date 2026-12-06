@@ -36,6 +36,7 @@ import qualified Service.DbOps as Sdb
 
 
 import Service.Types
+import Service.Http (noRedirects)
 import Control.Concurrent (threadDelay)
 import Text.Read (readMaybe)
 
@@ -136,20 +137,20 @@ handleRequestFor srvCtxt request =
         Left err ->
           pure $ Left err
         Right (params, content) -> do
-          manager <- Hc.newManager Hct.tlsManagerSettings
+          manager <- pure srvCtxt.httpManager
           let
             genModel = fromMaybe "claude-3-haiku-20240307" (Mp.lookup "model" params)
             maxTokens = fromMaybe 1024 $ Mp.lookup "max_tokens" params >>= readMaybe . unpack
           let
             baseRequest = Hc.parseRequest_ "POST https://api.anthropic.com/v1/messages"
             messages = [ MessageC { role = "user", content = content } ]
-            chatRequest = RequestC { model = genModel, maxTokens = 1024, messages = messages  }
+            chatRequest = RequestC { model = genModel, maxTokens = maxTokens, messages = messages  }
             request = baseRequest {
               Hc.requestHeaders = [("x-api-key", srvCtxt.apiKey)
                           , ("anthropic-version", "2023-06-01"), ("content-type", "application/json")]
               , Hc.requestBody = Hc.RequestBodyLBS (Ae.encode chatRequest)
             }
-          rezA <- Hc.httpLbs request manager
+          rezA <- Hc.httpLbs (noRedirects request) manager
           case Hs.statusCode rezA.responseStatus of
             200 -> do
               case Ae.eitherDecode rezA.responseBody :: Either String ReplyMsgC of
@@ -165,8 +166,8 @@ handleRequestFor srvCtxt request =
                         in
                         lh.text
                   in do
-                  putStrLn $ "@[handleRequestFor] response: " <> show response
+                  pure ()
                   pure $ Right [ TextReplySR PlainTextRK content ]
-            _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus) <> "\n body: " <> show rezA.responseBody
+            _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus)
     _ ->
       pure $ Left "Not implemented."

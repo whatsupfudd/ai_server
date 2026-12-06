@@ -36,6 +36,7 @@ import qualified Service.DbOps as Sdb
 
 
 import Service.Types
+import Service.Http (noRedirects)
 import Control.Concurrent (threadDelay)
 
 spanInvocation :: ServiceContext -> Rq.InvokeRequest -> Rr.InvokeResponse -> IO (Either String [ServiceResult])
@@ -58,7 +59,7 @@ handleRequestFor srvCtxt request =
         Left err ->
           pure $ Left err
         Right (params, content) -> do
-          manager <- Hc.newManager Hct.tlsManagerSettings
+          manager <- pure srvCtxt.httpManager
           sendRequest (srvCtxt, manager) params content >>= \case
             Left err ->
               pure $ Left err
@@ -102,14 +103,14 @@ sendRequest (srvCtxt, manager) params content = do
       Hc.requestHeaders = [("Content-Type", "application/json"), ("X-Key", srvCtxt.apiKey)],
       Hc.requestBody = Hc.RequestBodyLBS $ Ae.encode $ Ae.object ["prompt" Ae..= content ]
   }
-  response <- Hc.httpLbs request manager
+  response <- Hc.httpLbs (noRedirects request) manager
   case Hs.statusCode response.responseStatus of
       200 -> case Ae.eitherDecode response.responseBody :: Either String FluxReply1 of
           Right reply -> do
-            putStrLn $ "@[sendRequest] flux id: " <> reply.id
+            pure ()
             pure $ Right reply.id
           Left err -> do
-            putStrLn $ "@[sendRequest] json decoding err: " <> err
+            pure ()
             pure $ Left err
       _ -> do
           putStrLn $ "@[sendRequest] generation request err: " <> show (Hc.responseStatus response)
@@ -123,8 +124,8 @@ waitReply (srvCtxt, manager) counter requestID = do
       Hc.requestHeaders = [("X-Key", srvCtxt.apiKey)]
   }
 
-  response <- Hc.httpLbs request manager
-  putStrLn $ "@[waitReply] response: " <> show (Hc.responseBody response)
+  response <- Hc.httpLbs (noRedirects request) manager
+  pure ()
   case Ae.eitherDecode (Hc.responseBody response) :: Either String FluxReply2 of
       Right reply -> case reply.status of
         "Ready" -> case reply.result of
@@ -144,12 +145,12 @@ waitReply (srvCtxt, manager) counter requestID = do
           else
             pure . Left $ "@[waitReply] non-desirable status: " <> reply.status <> ", req: " <> requestID
       Left err -> do
-        putStrLn $ "@[waitReply] error decoding status response: " <> err
+        pure ()
         pure . Left $ "@[waitReply] error decoding status response: " <> err
 
 
 {-
-  response <- Hc.httpLbs request manager
+  response <- Hc.httpLbs (noRedirects request) manager
   case Hs.statusCode response.responseStatus of
       200 -> do
       _ -> pure . Left $ "@[fetchAsset] http err: " <> show (Hc.responseStatus response)
@@ -161,15 +162,16 @@ fetchAsset (srvCtxt, manager) request imageURL = do
   newID <- Uu.nextRandom
   let
     newAsset = S3.prepareNewAsset newID "Flux" "image/png"
-  rezA <- S3.insertNewAsset srvCtxt.dbPool srvCtxt.s3Conn manager request newAsset
+  storage <- requireStorage srvCtxt
+  rezA <- S3.insertNewAsset srvCtxt.dbPool storage manager (noRedirects request) newAsset
   case rezA of
     Left err ->
       let
         errMsg = "@[fetchAsset] Error inserting asset: " <> err
       in do
-      putStrLn errMsg
+      pure ()
       pure $ Left errMsg
     Right updAsset -> do
-      putStrLn $ "@[fetchAsset] Asset inserted: " <> show updAsset
+      pure ()
       pure $ Right updAsset
 

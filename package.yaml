@@ -9,6 +9,9 @@ copyright:           "None."
 extra-source-files:
 - README.md
 - CHANGELOG.md
+- Support/001_sc_structured_request.sql
+- Support/register_structured_function.sql
+- ci/integrate_sc05.hs
 
 # Metadata used when publishing your package
 # synopsis:            Short description of your package

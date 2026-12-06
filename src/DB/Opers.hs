@@ -32,19 +32,18 @@ import qualified Api.ResponseTypes as Rr
 
 checkValidClient :: Pool -> ClientInfo -> IO (Either String Bool)
 checkValidClient dbPool clientInfo = do
-  rezA <- use dbPool $ statement clientInfo.uid [TH.maybeStatement|
-    select 1::int4, count(b.reason)::int4
-    from cconnection a
-    left join ccancel b on a.uid = b.connection_fk
-    where a.uid = $1::int4
-  |]
-  case rezA of
-    Left err -> do
-      pure . Left $ "@[checkValidClient] err: " <> show err
-    Right (Just (1, 0)) ->
-      pure . Right $ True
-    Right _ ->
-      pure . Right $ False
+  now <- getCurrentTime
+  if clientInfo.expiry <= now then pure (Right False) else do
+    rez <- use dbPool $ statement (clientInfo.uid, clientInfo.eid) [TH.singletonStatement|
+      select exists (
+        select 1 from account a join cconnection c on c.account_fk = a.uid
+        where a.uid = $1::int4 and a.eid = $2::uuid
+          and not exists (select 1 from ccancel x where x.connection_fk = c.uid)
+      )::bool
+    |]
+    pure $ case rez of
+      Left _ -> Left "client lookup failed"
+      Right valid -> Right valid
 
 
 authUserFromNameSecret :: Pool -> (Text, Text) -> IO (Either String (Maybe (Int32, UUID)))
@@ -53,7 +52,7 @@ authUserFromNameSecret dbPool (name, secret) = do
     select a.uid::int4, a.eid::uuid
     from account a
     join authentication b on b.account_fk = a.uid
-    where a.name = $1::text and b.method = 1 and b.secret = $2::text
+    where a.name = $1::text and b.method = 1 and b.secret = $2::text and b.status = 1
   |]
   case rezA of
     Left err -> do
@@ -195,6 +194,49 @@ insertResponse pgPool invR kind mbResult = do
     Right (uid, eid) ->
       pure $ Right (uid, eid)
 
+-- A single PostgreSQL statement atomically writes the result, all links and
+-- the legacy completion event. S3 uploads are external to this transaction.
+commitInvocationResult :: Pool -> Rr.InvokeResponse -> Int32 -> Maybe Text
+  -> Vector Int32 -> IO (Either String (Int32, UUID))
+commitInvocationResult pool inv kind content assetIds = do
+  rez <- use pool $ statement (inv.requestID, kind, content, assetIds) [TH.singletonStatement|
+    with result_row as (
+      insert into cresponse (crequest_fk, kind, content)
+      values ($1::int4, $2::int4, $3::text?) returning uid, eid
+    ), links as (
+      insert into assetresponselink (response_fk, asset_fk)
+      select r.uid, a.asset_id from result_row r
+      cross join unnest($4::int4[]) as a(asset_id)
+      returning uid
+    ), terminal as (
+      insert into reqexec (crequest_fk, kind)
+      select $1::int4, 1 from result_row returning uid
+    )
+    select uid::int4, eid::uuid from result_row
+  |]
+  pure $ case rez of
+    Left _ -> Left "atomic result persistence failed"
+    Right ids -> Right ids
+
+requestOwnedBy :: Pool -> Int32 -> UUID -> IO (Either String Bool)
+requestOwnedBy pool accountId requestId = do
+  rez <- use pool $ statement (accountId, requestId) [TH.singletonStatement|
+    select exists(select 1 from crequest where account_fk = $1::int4 and eid = $2::uuid)::bool
+  |]
+  pure $ either (const (Left "ownership lookup failed")) Right rez
+
+assetOwnedBy :: Pool -> Int32 -> UUID -> IO (Either String Bool)
+assetOwnedBy pool accountId assetId = do
+  rez <- use pool $ statement (accountId, assetId) [TH.singletonStatement|
+    select exists(select 1 from asset a
+      join assetresponselink l on l.asset_fk = a.uid
+      join cresponse r on r.uid = l.response_fk
+      join crequest q on q.uid = r.crequest_fk
+      where q.account_fk = $1::int4 and a.eid = $2::uuid
+        and a.status = 1 and l.status = 1)::bool
+  |]
+  pure $ either (const (Left "ownership lookup failed")) Right rez
+
 getResponse :: Pool -> UUID -> IO (Either String Rr.ResponseResponse)
 getResponse pgPool requestEID = do
   rezA <- use pgPool $ statement requestEID [TH.maybeStatement|
@@ -202,7 +244,7 @@ getResponse pgPool requestEID = do
       a.uid::int4, a.eid::uuid, a.kind::int4, a.content::text?, c.eid::uuid?, c.size::int8?
     from cresponse a
      join crequest d on a.crequest_fk = d.uid
-     left join assetresponselink b on a.uid = b.response_fk
+     left join assetresponselink b on a.uid = b.response_fk and a.kind = 5
      left join asset c on b.asset_fk = c.uid
     where d.eid = $1::uuid
   |]

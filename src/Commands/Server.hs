@@ -10,6 +10,8 @@ import Network.Wai.Handler.Warp as Wrp
 import Api.Handlers (setupWai)
 import DB.Connect (startPg)
 import Api.Serve (launchServant)
+import Service.Http (newProviderManager)
+import qualified Network.HTTP.Client as Hc
 import Options.Runtime as Rto
 
 serverCmd :: Rto.RunOptions -> IO ()
@@ -21,9 +23,10 @@ serverCmd rtOpts = do
     putStrLn $ "@[mainAction] starting."
     let 
       settings = setupWai rtOpts.serverPort rtOpts.serverHost globalShutdownHandler
-    webHandler <- launchServant rtOpts pgPool
-    putStrLn $ "@[mainAction] webHandler starting..."
-    Wrp.runSettings settings webHandler
+    bracket newProviderManager Hc.closeManager $ \manager -> do
+      webHandler <- launchServant rtOpts pgPool manager
+      putStrLn "@[mainAction] webHandler starting..."
+      Wrp.runSettings settings webHandler
     putStrLn $ "@[mainAction] webHandler ended."
     pure ()
   globalShutdownHandler = do

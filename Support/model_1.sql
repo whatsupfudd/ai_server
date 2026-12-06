@@ -105,13 +105,6 @@ create table if not exists Knowledge (
   , content text
 );
 
-create table if not exists KnowConn (
-  uid serial primary key
-  , fact_fk int not null references Knowledge(uid)
-  , assoc_fk int references OntoNode(uid)
-  , created_at timestamp not null default now()
-);
-
 create table if not exists ontology (
   uid serial primary key
   , label text not null
@@ -121,6 +114,13 @@ create table if not exists OntoNode (
   uid serial primary key
   , ontology_fk int not null references ontology(uid)
   , label text not null
+);
+
+create table if not exists KnowConn (
+  uid serial primary key
+  , fact_fk int not null references Knowledge(uid)
+  , assoc_fk int references OntoNode(uid)
+  , created_at timestamp not null default now()
 );
 
 -- Organization management:

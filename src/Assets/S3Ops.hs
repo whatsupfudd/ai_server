@@ -5,6 +5,7 @@ import Data.Conduit.Binary (sinkLbs)
 import qualified Control.Monad.Reader as Cmr
 import Control.Monad.IO.Class (liftIO)
 import qualified Control.Exception as Cexc
+import Service.Http (trySync)
 
 
 import qualified Data.ByteString.Lazy as Lbs
@@ -47,9 +48,9 @@ makeS3Conn conf =
 
 streamHttpResponseToS3 :: S3Conn -> Hc.Manager -> Hcc.Request -> Text -> IO (Either String Int64)
 streamHttpResponseToS3 s3Conn manager request objectKey = do
-  rezA <- liftIO . Cexc.try $ Cmr.runReaderT (
+  rezA <- liftIO . trySync $ Cmr.runReaderT (
     Hcc.withResponse request $ \response -> do
-        liftIO $ putStrLn $ "@[streamHttpResponseToS3] responseHeaders: " <> show (Hc.responseHeaders response)
+        pure ()
         if Hc.responseStatus response /= Hs.status200
           then
             pure . Left $ "HTTP error: " ++ show (Hc.responseStatus response)
@@ -60,7 +61,7 @@ streamHttpResponseToS3 s3Conn manager request objectKey = do
             liftIO $ putStream s3Conn objectKey bodyReader Nothing
     ) manager :: IO (Either Cexc.SomeException (Either String ()))
   case rezA of
-    Left err -> pure . Left $ "@[streamHttpResponseToS3] http exception: " <> show err
+    Left _ -> pure . Left $ "@[streamHttpResponseToS3] http exception"
     Right innerRez ->
       case innerRez of
         Left err -> pure . Left $ "@[streamHttpResponseToS3] withResponse/putStream err: " <> show err

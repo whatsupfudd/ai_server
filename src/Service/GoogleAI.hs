@@ -33,13 +33,14 @@ import qualified Service.DbOps as Sdb
 
 
 import Service.Types
+import Service.Http (noRedirects)
 import Control.Concurrent (threadDelay)
 import Data.Maybe (isNothing, fromMaybe)
 
 spanInvocation :: ServiceContext -> Rq.InvokeRequest -> Rr.InvokeResponse -> IO (Either String [ServiceResult])
 spanInvocation srvCtxt request tranz = do
   if srvCtxt.functionD.label `L.elem` ["message", "chain_of_thought", "text_to_image", "text_to_speech", "text_to_video", "edit_image"] then do
-    manager <- Hc.newManager Hct.tlsManagerSettings
+    manager <- pure srvCtxt.httpManager
     handleRequestFor (srvCtxt, manager) request
   else
     let
@@ -600,23 +601,24 @@ curl "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:g
         , Hc.requestBody = Hc.RequestBodyLBS $ Ae.encode messageReq
       }
   -- putStrLn $ "Request: " <> show request
-  rezA <- Hc.httpLbs request manager
+  rezA <- Hc.httpLbs (noRedirects request) manager
   case Hs.statusCode rezA.responseStatus of
     200 -> do
       case Ae.eitherDecode rezA.responseBody :: Either String ApiReplyC of
         Left err ->
           pure $ Left $ "@[handleRequestFor] Gemini/message err: " <> err
         Right response -> do
-          let
-            candidate0 = head response.candidates
-            parts0 = head candidate0.content.parts
-          case parts0 of
-            TextPC text ->
-              pure . Right $ [TextReplySR MarkdownRK text]
-            _ ->
-              pure $ Left $ "@[handleRequestFor] multiple parts in the same ReplyPartC: " <> show rezA.responseBody
-    _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus) <> "\n body: " <> (unpack . T.decodeUtf8 . Lbs.toStrict) rezA.responseBody
+          case response.candidates of
+            [] -> pure (Left "Gemini returned no candidates")
+            candidate : _ -> case candidate.content.parts of
+              [] -> pure (Left "Gemini returned no content")
+              parts -> pure (traverse textPart parts)
+    _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus)
 
+
+textPart :: PartC -> Either String ServiceResult
+textPart (TextPC t) = Right (TextReplySR MarkdownRK t)
+textPart _ = Left "unexpected non-text Gemini part"
 
 textToImage :: (ServiceContext, Hc.Manager) -> Mp.Map Text Text -> Text -> IO (Either String [ServiceResult])
 textToImage (srvCtxt, manager) params content =
@@ -641,7 +643,7 @@ textToImage (srvCtxt, manager) params content =
         , Hc.responseTimeout = Hc.responseTimeoutMicro (4 * 60 * 1000000)
       }
   -- putStrLn $ "Request: " <> show request
-  rezA <- Hc.httpLbs request manager
+  rezA <- Hc.httpLbs (noRedirects request) manager
   case Hs.statusCode rezA.responseStatus of
     200 -> do
       case Ae.eitherDecode rezA.responseBody :: Either String ApiReplyC of
@@ -649,7 +651,7 @@ textToImage (srvCtxt, manager) params content =
           pure $ Left $ "@[handleRequestFor] Gemini/text_to_image err: " <> err
         Right response ->
           saveData srvCtxt response "Gemini/TTI"
-    _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus) <> "\n body: " <> (unpack . T.decodeUtf8 . Lbs.toStrict) rezA.responseBody
+    _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus)
 
 
 textToSpeech :: (ServiceContext, Hc.Manager) -> Mp.Map Text Text -> Text -> IO (Either String [ServiceResult])
@@ -681,8 +683,8 @@ textToSpeech (srvCtxt, manager) params content =
         , Hc.requestBody = Hc.RequestBodyLBS $ Ae.encode speechReq
         , Hc.responseTimeout = Hc.responseTimeoutMicro (4 * 60 * 1000000)
       }
-  putStrLn $ "@[textToSpeech] request: " <> show request
-  rezA <- Hc.httpLbs request manager
+  pure ()
+  rezA <- Hc.httpLbs (noRedirects request) manager
   case Hs.statusCode rezA.responseStatus of
     200 -> do
       case Ae.eitherDecode rezA.responseBody :: Either String ApiReplyC of
@@ -690,7 +692,7 @@ textToSpeech (srvCtxt, manager) params content =
           pure $ Left $ "@[handleRequestFor] Gemini/text_to_speech err: " <> err
         Right response -> do
           saveData srvCtxt response "Gemini/TTS"
-    _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus) <> "\n body: " <> (unpack . T.decodeUtf8 . Lbs.toStrict) rezA.responseBody
+    _ -> pure $ Left $ "@[handleRequestFor] http err: " <> show (Hs.statusCode rezA.responseStatus)
 
 
 saveData :: ServiceContext -> ApiReplyC -> Text -> IO (Either String [ServiceResult])
@@ -711,16 +713,17 @@ saveData srvCtxt response fctType =
             let
               newAsset = S3.prepareNewAsset newID fctType inlineData.mimeType
             -- putStrLn $ "@[saveData] parts0.inlineData.data_: " <> show parts0.inlineData.data_
-            rezA <- S3.insertNewAssetFromB64 srvCtxt.dbPool srvCtxt.s3Conn inlineData.data_ newAsset
+            storage <- requireStorage srvCtxt
+            rezA <- S3.insertNewAssetFromB64 srvCtxt.dbPool storage inlineData.data_ newAsset
             case rezA of
               Left err ->
                 let
                   errMsg = "@[saveData] Error inserting asset: " <> err
                 in do
-                putStrLn errMsg
+                pure ()
                 pure $ Left errMsg
               Right updAsset -> do
-                putStrLn $ "@[saveData] Asset inserted: " <> show updAsset
+                pure ()
                 pure . Right $ AssetSR updAsset
           _ -> pure $ Left $ "@[saveData] illegal part: " <> show part
         ) candidate.content.parts

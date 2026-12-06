@@ -26,7 +26,7 @@ import Servant.API (JSON, PlainText, ReqBody, Get, Post, Delete, OctetStream, (:
 import Servant.Auth.Server (Auth, JWT, BasicAuth, AuthResult (..))
 import Servant.Server.Generic (AsServerT, genericServerT)
 
-import Api.Types (ClientInfo, AIServerApp, ApiError (..), AppEnv (..), fakeClientInfo, Html (..), SessionItems (..))
+import Api.Types (ClientInfo (..), AIServerApp, ApiError (..), AppEnv (..), fakeClientInfo, Html (..), SessionItems (..))
 import qualified DB.Opers as DbB
 import qualified Assets.Storage as DbA
 import qualified Api.RequestTypes as Rq
@@ -34,6 +34,7 @@ import qualified Api.ResponseTypes as Rr
 import qualified Routing.ClientR as Cr
 import qualified Api.Session as Sess
 import qualified Service.Opers as Ops
+import qualified Service.StructuredOpenAI as SO
 
 
 -- Anonymous Handlers:
@@ -46,32 +47,7 @@ publicHandlers = genericServerT $ Cr.PublicRoutes {
 
 
 loginHandler :: Rq.LoginForm -> AIServerApp Rr.LoginResult
-loginHandler form = do
-  liftIO $ putStrLn $ "@[loginHandler] user:" <> unpack form.username <> ", pwd: "
-      <> unpack form.secret
-  -- TODO: check for u/p validity, if so return new Session, otherwise throw error:
-  Sess.loginUser form
-
-  {-
-  fakeClient <- liftIO fakeClientInfo
-  pure . Rr.AuthenticatedLR $ SessionItems {
-      sessionCtxt = fakeClient
-      , jwt = "fake-jwt"
-    }
-
-    -- Session.loginUser form
-    --  LoginResult {
-      context = (ClientInfo 1 <time>)
-      , jwt = (decodeUtf8 . LBS.toStrict $ "<fake-jwt>")
-    --
-
-    let
-      mbRez = Nothing
-    case mbRez of
-      Nothing -> throwError UnauthorizedAE
-                    -- $ "Invalid login credentials for : " <> DT.unpack form.username
-      Just aResult -> pure aResult
-  -}
+loginHandler = Sess.loginUser
 
 
 helpHandler :: Maybe Text -> AIServerApp Html
@@ -127,13 +103,13 @@ getClientHandler authResult clientId =
 
 
 updatePasswordHandler authResult updatePassword = do
-  liftIO $ putStrLn $ "@[updatePasswordHandler] updatePassword: " <> show updatePassword
+  pure ()
   pure $ Rr.ReplyClientRequest "OK"
 
 
 updatePreferencesHandler :: AuthResult ClientInfo -> Rq.UpdatePreferences -> AIServerApp Rr.ReplyClientRequest
 updatePreferencesHandler authResult updatePreferences = do
-  liftIO $ putStrLn $ "@[updatePreferencesHandler] updatePreferences: " <> show updatePreferences
+  pure ()
   pure $ Rr.ReplyClientRequest "OK"
 
 
@@ -164,7 +140,7 @@ repeatHandlers authResult = genericServerT $ Cr.RepeatRoutes {
 
 repeatOpHandler :: AuthResult ClientInfo -> Rq.RepeatRequest -> AIServerApp Rr.ReplyClientRequest
 repeatOpHandler authResult repeatRequest = do
-  liftIO $ putStrLn $ "@[repeatOpHandler] repeatRequest: " <> show repeatRequest 
+  pure () 
   pure $ Rr.ReplyClientRequest "OK"
 
 
@@ -177,6 +153,7 @@ repeatOpHandler authResult repeatRequest = do
 invokeHandlers :: AuthResult ClientInfo -> ToServant Cr.InvokeRoutes (AsServerT AIServerApp)
 invokeHandlers authResult = genericServerT $ Cr.InvokeRoutes {
     getResource = getResourceHandler authResult
+    , structured = SO.structuredHandler authResult
   , getResponse = getResponseHandler authResult
   , invokeService = invokeServiceHandler authResult
   }
@@ -233,7 +210,7 @@ invokeServiceHandler (Authenticated clientInfo) request = do
           errMsg = "@[invokeServiceHandler] invalid client: " <> show clientInfo
         in do
         liftIO $ putStrLn errMsg
-        throwError . InternalErrorAE $ pack errMsg
+        throwError UnauthorizedAE
       {-
       liftIO $ putStrLn $ "@[invokeServiceHandler] request: " <> show request
       case Uu.toString request.service of  
@@ -257,7 +234,7 @@ invokeServiceHandler (Authenticated clientInfo) request = do
 
 invokeServiceHandler authResult request =
   let
-    errMsg = "@[invokeServiceHandler] invalid authResult: " <> show authResult
+    errMsg = "@[invokeServiceHandler] invalid authentication"
   in do
     liftIO $ putStrLn errMsg
     throwError UnauthorizedAE
@@ -265,23 +242,25 @@ invokeServiceHandler authResult request =
 
 getResourceHandler :: AuthResult ClientInfo -> Rq.ResourceRequest -> AIServerApp Rr.InvokeResponse
 getResourceHandler authResult resourceRequest = do
-  liftIO $ putStrLn $ "@[getResourceHandler] resourceRequest: " <> show resourceRequest
+  pure ()
   liftIO $ Rr.fakeServiceResponse (Ae.toJSON $ TestError "123" "@[getResourceHandler] Can't decode payload") "ERROR"
 
 
 getResponseHandler :: AuthResult ClientInfo -> Maybe UUID -> Maybe Text -> AIServerApp Rr.InvokeResponse
 getResponseHandler authResult mbTid mbMode = do
+  user <- checkedClient authResult
   case mbTid of
     Nothing -> do
       liftIO . putStrLn $ "@[getResponseHandler] tid is missing"
       throwError . InternalErrorAE $ pack "@[getResultHandler] tid is missing"
     Just tid -> do
       appEnv <- Gm.ask
+      owned <- liftIO $ DbB.requestOwnedBy appEnv.pgPool_Ctxt user.uid tid
+      requireOwnership owned
       rezA <- liftIO $ DbB.getResponse appEnv.pgPool_Ctxt tid
       case rezA of
         Left err -> do
-          liftIO $ putStrLn $ "@[getResponseHandler] getResponse err: " <> err
-          throwError . InternalErrorAE $ pack err
+          throwError (InternalErrorAE "response lookup failed")
         Right aResponse -> do
           liftIO $ putStrLn $ "@[getResponseHandler] tid: " <> show tid <> " mode: " <> show mbMode
           case aResponse.result of
@@ -305,6 +284,21 @@ getResponseHandler authResult mbTid mbMode = do
               }
 
 
+checkedClient :: AuthResult ClientInfo -> AIServerApp ClientInfo
+checkedClient authResult = do
+  user <- fromAuthResult authResult
+  env <- Gm.ask
+  valid <- liftIO $ DbB.checkValidClient env.pgPool_Ctxt user
+  case valid of
+    Right True -> pure user
+    Right False -> throwError UnauthorizedAE
+    Left _ -> throwError (InternalErrorAE "client verification failed")
+
+requireOwnership :: Either String Bool -> AIServerApp ()
+requireOwnership (Right True) = pure ()
+requireOwnership (Right False) = throwError (DoesNotExistAE "Resource not found")
+requireOwnership (Left _) = throwError (InternalErrorAE "ownership check failed")
+
 -- Assets:
 assetHandlers :: AuthResult ClientInfo -> ToServant Cr.AssetRoutes (AsServerT AIServerApp)
 assetHandlers authResult = genericServerT $ Cr.AssetRoutes {
@@ -313,7 +307,10 @@ assetHandlers authResult = genericServerT $ Cr.AssetRoutes {
 
 getAssetHandler :: AuthResult ClientInfo -> UUID -> Maybe Text -> AIServerApp (Headers '[Header "Content-Type" Text] ByteString)
 getAssetHandler authResult assetId mbP = do
+  user <- checkedClient authResult
   appEnv <- Gm.ask
+  owned <- liftIO $ DbB.assetOwnedBy appEnv.pgPool_Ctxt user.uid assetId
+  requireOwnership owned
   case appEnv.s3Storage_Ctxt of
     Nothing -> do
       liftIO $ putStrLn $ "@[getAssetHandler] s3Storage_Ctxt is not set"
@@ -322,8 +319,7 @@ getAssetHandler authResult assetId mbP = do
       rezA <- liftIO $ DbA.getAsset appEnv.pgPool_Ctxt s3Conn assetId
       case rezA of
         Left err -> do
-          liftIO $ putStrLn $ "@[getAssetHandler] getAsset err: " <> err
-          throwError . InternalErrorAE $ pack err
+          throwError (InternalErrorAE "asset lookup failed")
         Right (contentType, assetData) -> do
           liftIO $ putStrLn $ "@[getAssetHandler] assetId: " <> show assetId <> " p: " <> show mbP
           pure $ addHeader contentType (Lbs.toStrict assetData)
@@ -351,7 +347,7 @@ storageHandlers authResult = genericServerT $ Cr.StorageRoutes {
 
 storagePutHandler :: AuthResult ClientInfo -> Rq.StoragePut -> AIServerApp Rr.ReplyClientRequest
 storagePutHandler authResult storagePut = do
-  liftIO $ putStrLn $ "@[storagePutHandler] storagePut: " <> show storagePut 
+  pure () 
   pure $ Rr.ReplyClientRequest "OK"
 
 storageGetHandler :: AuthResult ClientInfo -> UUID -> AIServerApp ByteString
@@ -377,7 +373,7 @@ adminHandlers authResult = genericServerT $ Cr.AdminRoutes {
 
 svcCreateHandler :: AuthResult ClientInfo -> Rq.ServiceDescriptor -> AIServerApp Rr.ReplyClientRequest
 svcCreateHandler authResult serviceDescriptor = do
-  liftIO $ putStrLn $ "@[svcCreateHandler] serviceDescriptor: " <> show serviceDescriptor 
+  pure () 
   pure $ Rr.ReplyClientRequest "OK"
 
 svcGetHandler :: AuthResult ClientInfo -> UUID -> AIServerApp Rr.ReplyClientRequest
@@ -393,6 +389,6 @@ quotaUpdateHandler authResult clientId quotaUpdate = do
 
 createClientHandler :: AuthResult ClientInfo -> Rq.ClientCreate -> AIServerApp ClientInfo
 createClientHandler authResult clientCreate = do
-  liftIO $ putStrLn $ "@[createClientHandler] clientCreate: " <> show clientCreate
+  pure ()
   liftIO fakeClientInfo
 

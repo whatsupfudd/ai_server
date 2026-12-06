@@ -24,7 +24,7 @@ testCmd subCmd rtOpts = do
       let
         s3Conn = S3.makeS3Conn s3store
       in do
-      putStrLn $ "@[testCmd] s3store: " <> show s3store
+      putStrLn "@[testCmd] storage configured"
       -- fetchObject s3Conn subCmd
       -- showPathList s3Conn subCmd
       showDirectory s3Conn subCmd Nothing

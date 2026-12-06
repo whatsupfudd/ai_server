@@ -73,7 +73,9 @@ getAuthForServiceID pgPool servID acctName = do
     join servaccount b on a.servaccount_fk = b.uid
     where
       b.service_fk = $1::int4 and b.status = 1
-      and b.acctName = $2::text
+      and b.acctName = $2::text and a.status = 1
+    order by a.created_at desc
+    limit 1
   |]
   case eiRez of
     Right mbRez -> do
@@ -136,7 +138,7 @@ getServiceAccess pgPool servID acctName = do
       join servauth c on b.uid = c.servaccount_fk
       where 
         a.uid = $1::int4
-        and b.acctName = $2::text and b.status = 1
+        and b.acctName = $2::text and b.status = 1 and c.status = 1
       order by c.created_at desc
       limit 1
     |]
@@ -151,7 +153,7 @@ getServiceForFunction :: Pool -> UUID -> IO (Either String (Int32, Text, Text))
 getServiceForFunction pgPool functionID = do
   eiRez <- use pgPool $ statement functionID [TH.singletonStatement|
     select
-      a.uid::int4, a.name::text, b.name::text
+      a.uid::int4, a.name::text, b.label::text
     from aiservice a
     join servfunction b on a.uid = b.aiservice_fk
     where b.eid = $1::uuid
