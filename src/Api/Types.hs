@@ -52,6 +52,7 @@ data ClientInfo = ClientInfo {
     uid :: Int32
     , eid :: UUID
     , expiry :: UTCTime
+    , sessionEId :: Maybe UUID
   }
   deriving stock (Show, Generic)
   deriving anyclass (ToJSON, FromJSON)
@@ -71,6 +72,7 @@ fakeClientInfo = do
       uid = 1
       , eid = uuid
       , expiry = now
+      , sessionEId = Nothing
     }
 
 

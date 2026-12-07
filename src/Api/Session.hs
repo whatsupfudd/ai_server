@@ -9,6 +9,7 @@ import qualified Data.ByteString.Lazy as Lbs
 import Data.Time.Clock (secondsToDiffTime, DiffTime, getCurrentTime, addUTCTime)
 import Data.Text (Text, unpack, pack)
 import Data.Text.Encoding (decodeUtf8)
+import Data.UUID.V4 (nextRandom)
 
 import Servant.Auth.Server ( AuthResult (..)
             , BasicAuthData (..)
@@ -56,14 +57,15 @@ authorizeNewSession dbPool jwtInfo lForm sessionDuration = do
       pure . Right . UnauthorizedLR $ "Invalid credentials"
     Right (Just (uid, eid)) -> do
       now <- liftIO getCurrentTime
+      sessionId <- liftIO nextRandom
       let
         expiresAt = addUTCTime (realToFrac sessionDuration) now
-        clientInfo = ClientInfo uid eid expiresAt
+        clientInfo = ClientInfo uid eid expiresAt (Just sessionId)
       rezC <- liftIO $ makeJWT clientInfo jwtInfo (Just expiresAt)
       case rezC of
         Left err -> pure . Left $ "@[authorizeNewSession] makeJWT err: " <> show err
         Right token -> do
-          rezB <- liftIO $ DbB.startNewConnection dbPool uid (decodeUtf8 . Lbs.toStrict $ token)
+          rezB <- liftIO $ DbB.startNewConnection dbPool uid sessionId (decodeUtf8 . Lbs.toStrict $ token)
           case rezB of
             Left err -> pure . Left $ "@[authorizeNewSession] startNewConnection err: " <> err
             Right connID ->
@@ -77,8 +79,10 @@ validateUser dbPool jwtInfo token = do
   case eiClientInfo of
     Left err -> pure Indefinite
     Right clientInfo -> do
-      pure ()
-      pure $ Authenticated clientInfo
+      valid <- DbB.checkValidClient dbPool clientInfo
+      pure $ case valid of
+        Right True -> Authenticated clientInfo
+        _ -> Indefinite
 
 
 jwtDecode :: JWTSettings -> Lbs.ByteString -> IO (Either Text ClientInfo)

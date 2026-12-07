@@ -35,6 +35,9 @@ import qualified Routing.ClientR as Cr
 import qualified Api.Session as Sess
 import qualified Service.Opers as Ops
 import qualified Service.StructuredOpenAI as SO
+import qualified Service.Catalog as Catalog
+import qualified Data.Text as T
+import qualified Data.Map.Strict as M
 
 
 -- Anonymous Handlers:
@@ -94,41 +97,37 @@ clientHandlers authResult = genericServerT $ Cr.ClientRoutes {
   , updatePassword = updatePasswordHandler authResult
   , updatePreferences = updatePreferencesHandler authResult
   , listServices = listServicesHandler authResult
+  , listResources = listResourcesHandler authResult
   }
 
 
 getClientHandler :: AuthResult ClientInfo -> UUID -> AIServerApp ClientInfo
-getClientHandler authResult clientId =
-  liftIO fakeClientInfo
+getClientHandler authResult clientId = do
+  who <- checkedClient authResult
+  if who.eid == clientId then pure who else throwError (DoesNotExistAE "Resource not found")
 
+updatePasswordHandler authResult _ = checkedClient authResult >> throwError (StructuredBadRequestAE "Use administrator provisioning")
+updatePreferencesHandler authResult _ = checkedClient authResult >> throwError (StructuredBadRequestAE "Preferences not implemented")
 
-updatePasswordHandler authResult updatePassword = do
-  pure ()
-  pure $ Rr.ReplyClientRequest "OK"
+listResourcesHandler :: AuthResult ClientInfo -> AIServerApp [Catalog.Resource]
+listResourcesHandler authResult = do
+  who <- checkedClient authResult
+  env <- Gm.ask
+  found <- liftIO $ Catalog.listResources env.pgPool_Ctxt who.uid who.eid
+  either resourceError pure found
 
-
-updatePreferencesHandler :: AuthResult ClientInfo -> Rq.UpdatePreferences -> AIServerApp Rr.ReplyClientRequest
-updatePreferencesHandler authResult updatePreferences = do
-  pure ()
-  pure $ Rr.ReplyClientRequest "OK"
-
+resourceError :: Catalog.ResourceError -> AIServerApp a
+resourceError Catalog.InvalidSelection = throwError (StructuredBadRequestAE "Invalid resource selection or parameters")
+resourceError Catalog.ResourceUnavailable = throwError (DoesNotExistAE "Resource unavailable")
+resourceError Catalog.AmbiguousResource = throwError (StructuredConflictAE "Select an explicit grant or deployment")
+resourceError Catalog.CatalogueUnavailable = throwError (InternalErrorAE "Resource catalogue unavailable")
 
 listServicesHandler :: AuthResult ClientInfo -> Maybe Text -> AIServerApp [Rr.ClientServiceDescriptor]
 listServicesHandler authResult mbFilter = do
-  liftIO $ putStrLn $ "@[listServicesHandler] filter: " <> show mbFilter
-  case Uu.fromString "123e4567-e89b-12d3-a456-426614174000" of
-    Nothing -> throwError $ InternalErrorAE "@[listServicesHandler] Failed to parse UUID"
-    Just id ->
-      let
-        fakeServices = [
-            Rr.ClientServiceDescriptor {
-              id = id
-              , name = "Service 1"
-              , descriptions = "Description 1"
-            }
-          ]
-      in
-      pure fakeServices
+  resources <- listResourcesHandler authResult
+  let matches r = maybe True (\q -> T.toCaseFold q `T.isInfixOf` T.toCaseFold r.provider) mbFilter
+      pairs = [(r.providerId, Rr.ClientServiceDescriptor r.providerId r.provider "Provisioned inference resources") | r <- resources, matches r]
+  pure (M.elems (M.fromList pairs))
 
 
 --- Repeat previous requests:
@@ -184,60 +183,11 @@ data TestError = TestError {
 
 
 invokeServiceHandler :: AuthResult ClientInfo -> Rq.InvokeRequest -> AIServerApp Rr.InvokeResponse
-invokeServiceHandler (Authenticated clientInfo) request = do
-  appEnv <- Gm.ask
-  eiValidClient <- liftIO $ DbB.checkValidClient appEnv.pgPool_Ctxt clientInfo
-  case eiValidClient of
-    Left err ->
-      let
-        errMsg = "@[invokeServiceHandler] checkValidClient err: " <> err
-      in do
-        liftIO $ putStrLn errMsg
-        throwError . InternalErrorAE $ pack errMsg
-    Right checkResult ->
-      if checkResult then do
-        liftIO $ putStrLn $ "@[invokeServiceHandler] valid client: " <> show clientInfo
-        rezInv <- liftIO $ Ops.processInvocation appEnv clientInfo request
-        case rezInv of
-          Left err -> do
-            liftIO $ putStrLn $ "@[invokeServiceHandler] processInvocation err: " <> err
-            throwError . InternalErrorAE $ pack err
-          Right rez -> do
-            -- liftIO $ putStrLn $ "@[invokeServiceHandler] processInvocation rez: " <> show rez
-            pure rez
-      else
-        let
-          errMsg = "@[invokeServiceHandler] invalid client: " <> show clientInfo
-        in do
-        liftIO $ putStrLn errMsg
-        throwError UnauthorizedAE
-      {-
-      liftIO $ putStrLn $ "@[invokeServiceHandler] request: " <> show request
-      case Uu.toString request.service of  
-        "123e4567-e89b-12d3-a456-426614174000" ->
-          case Ae.fromJSON request.payload :: Ae.Result TestPayload of
-            Ae.Success payload -> do
-              liftIO $ putStrLn $ "@[invokeServiceHandler] payload: " <> show payload
-              let
-                returnValue = TestResult {
-                  id = Uu.nil
-                  , name = "Test Result"
-                  , description = "Test Result Description"
-                }
-              liftIO $ Rr.fakeServiceResponse (Ae.toJSON payload) "OK"
-            Ae.Error err -> do
-              liftIO $ putStrLn $ "@[invokeServiceHandler]can't decode: " <> show request.payload <> " error: " <> err
-              liftIO $ Rr.fakeServiceResponse (Ae.toJSON $ TestError "123" "@[invokeServiceHandler] Can't decode payload") "ERROR"
-        _ ->
-          liftIO $ Rr.fakeServiceResponse (Ae.toJSON $ "@[invokeServiceHandler] unknown svcId: " <> show request.service) "ERROR"
-      -}
-
-invokeServiceHandler authResult request =
-  let
-    errMsg = "@[invokeServiceHandler] invalid authentication"
-  in do
-    liftIO $ putStrLn errMsg
-    throwError UnauthorizedAE
+invokeServiceHandler authResult request = do
+  who <- checkedClient authResult
+  env <- Gm.ask
+  result <- liftIO $ Ops.processInvocation env who request
+  either resourceError pure result
 
 
 getResourceHandler :: AuthResult ClientInfo -> Rq.ResourceRequest -> AIServerApp Rr.InvokeResponse
@@ -372,23 +322,16 @@ adminHandlers authResult = genericServerT $ Cr.AdminRoutes {
   }
 
 svcCreateHandler :: AuthResult ClientInfo -> Rq.ServiceDescriptor -> AIServerApp Rr.ReplyClientRequest
-svcCreateHandler authResult serviceDescriptor = do
-  pure () 
-  pure $ Rr.ReplyClientRequest "OK"
+svcCreateHandler _ _ = throwError UnauthorizedAE
 
 svcGetHandler :: AuthResult ClientInfo -> UUID -> AIServerApp Rr.ReplyClientRequest
-svcGetHandler authResult svcId = do
-  liftIO $ putStrLn $ "@[svcGetHandler] svcId: " <> show svcId 
-  pure $ Rr.ReplyClientRequest "OK"
+svcGetHandler _ _ = throwError UnauthorizedAE
 
 quotaUpdateHandler :: AuthResult ClientInfo -> UUID -> Rq.QuotaUpdate -> AIServerApp Rr.ReplyClientRequest
-quotaUpdateHandler authResult clientId quotaUpdate = do
-  liftIO $ putStrLn $ "@[quotaUpdateHandler] clientId: " <> show clientId 
-            <> ", quotaUpdate: " <> show quotaUpdate 
-  pure $ Rr.ReplyClientRequest "OK"
+quotaUpdateHandler _ _ _ = throwError UnauthorizedAE
 
 createClientHandler :: AuthResult ClientInfo -> Rq.ClientCreate -> AIServerApp ClientInfo
-createClientHandler authResult clientCreate = do
-  pure ()
-  liftIO fakeClientInfo
+createClientHandler _ _ = throwError UnauthorizedAE
+
+
 

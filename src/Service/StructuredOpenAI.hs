@@ -4,7 +4,10 @@
 -- in-flight call is unknown, never silently retried or charged again.
 module Service.StructuredOpenAI (structuredHandler) where
 import Api.Types (AIServerApp,ApiError(..),AppEnv(..),ClientInfo(..))
-import qualified Service.Opers as Ops
+import qualified Service.Catalog as Catalog
+import qualified Service.Authorization as Authz
+import qualified DB.Opers as Db
+import Service.Http (postJson, HttpReply(..), trySync)
 import qualified Service.Types as S
 import Service.StructuredWire
 import Control.Concurrent (forkIO)
@@ -36,16 +39,13 @@ import System.Environment (lookupEnv)
 import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
-activeKeyStmt :: Statement Int32 (Maybe Text)
-activeKeyStmt = [maybeStatement|
- select a.secret::text from servauth a join servaccount b on b.uid=a.servaccount_fk
- where b.service_fk=$1::int4 and b.status=1 and a.status=1 and b.acctname='-system' and b.authmethod=1
- |]
-
-reserveStmt :: Statement (Int32,UUID,Text) (Maybe UUID)
+reserveStmt :: Statement (Int32,UUID,Text,Int64,UUID,Text) (Maybe UUID)
 reserveStmt = [maybeStatement|
- insert into sc_structured_request (account_fk,request_id,request_body)
- values ($1::int4,$2::uuid,($3::text)::jsonb)
+ insert into sc_structured_request (account_fk,request_id,request_body,resource_grant_fk,resource_snapshot)
+ select account_fk,$2::uuid,($3::text)::jsonb,grant_uid,description
+ from ais_resource_description
+ where account_fk=$1::int4 and grant_uid=$4::int8 and account_eid=$5::uuid
+   and description=($6::text)::jsonb
  on conflict (request_id) do nothing returning request_id::uuid
  |]
 expireStmt :: Statement (Int32,UUID) (Maybe UUID)
@@ -76,22 +76,19 @@ structuredHandler :: AuthResult ClientInfo -> Value -> AIServerApp Value
 structuredHandler (Authenticated who) raw = do
   env <- ask
   now <- liftIO getCurrentTime
+  valid <- liftIO $ Db.checkValidClient (pgPool_Ctxt env) who
+  case valid of
+    Right True -> pure ()
+    Right False -> throwError UnauthorizedAE
+    Left _ -> throwError (InternalErrorAE "client verification failed")
   configuredAccount <- liftIO (lookupEnv "AISERVER_SC_ACCOUNT")
   configuredFunction <- liftIO (lookupEnv "AISERVER_SC_FUNCTION")
   configuredModel <- liftIO (lookupEnv "AISERVER_SC_MODEL")
-  liftIO . putStrLn $ "@[structuredHandler] acct: " <> show configuredAccount <> ", func: " <> show configuredFunction <> ", model: " <> show configuredModel
-  liftIO . putStrLn $ "@[structuredHandler] who: " <> show who
-  unless ((configuredAccount >>= readMaybe) == Just who.uid) $ do
-    liftIO . putStrLn $ "@[structuredHandler] unauthorized: configuredAccount: " <> show configuredAccount <> ", who.uid: " <> show who.uid
-    throwError UnauthorizedAE
-  unless (who.expiry > now) $ do
-    liftIO . putStrLn $ "@[structuredHandler] unauthorized: who.expiry: " <> show who.expiry <> ", now: " <> show now
-    throwError UnauthorizedAE
+  unless ((configuredAccount >>= readMaybe) == Just who.uid) (throwError UnauthorizedAE)
+  unless (who.expiry > now) (throwError UnauthorizedAE)
   req <- either (const (throwError (StructuredBadRequestAE "invalid structured request"))) pure (parseRequestValue raw)
   unless (LBS.length (encode raw) <= 65536 && (configuredFunction >>= U.fromString) == Just req.function_id
-    && fmap T.pack configuredModel == Just req.model) $ do
-      liftIO . putStrLn $ "@[structuredHandler] unauthorized: configuredFunction: " <> show configuredFunction <> ", function_id req: " <> show (function_id req) <> ", configuredModel: " <> show configuredModel <> ", model req: " <> show (model req)
-      throwError UnauthorizedAE
+    && fmap T.pack configuredModel == Just req.model) (throwError UnauthorizedAE)
   let
     pool = pgPool_Ctxt env
     key = (who.uid, request_id req)
@@ -107,53 +104,44 @@ structuredHandler (Authenticated who) raw = do
   case prior of
     Just _ -> readCurrent
     Nothing -> do
-      -- Actual registered AI Server service/function; no arbitrary endpoint.
-      (service,fun) <- maybe (throwError (InternalErrorAE "structured function not registered")) pure
-        (Ops.findServiceForFunction (serviceDefs_Ctxt env) (function_id req))
-      unless (T.toLower service.name=="openai" && fun.label=="structured_intelligence")
-        (throwError (InternalErrorAE "incorrect structured function"))
-      auth <- db pool activeKeyStmt service.id
-      secret <- case auth of Just s | not (T.null s) -> pure s; _ -> throwError (InternalErrorAE "OpenAI credential unavailable")
-      inserted <- db pool reserveStmt (who.uid,request_id req,jsonText raw)
-      when (inserted/=Nothing) $ liftIO $ void $ forkIO $ runOnce pool who.uid req (encodeUtf8 secret)
+      -- Preserve the dedicated SC identity and wire contract, but never bypass
+      -- resource authorization for a new provider invocation.
+      resolved <- liftIO $ Catalog.resolveResource pool who.uid who.eid req.function_id
+        (Catalog.Selector Nothing Nothing (Just req.model))
+      ar <- case resolved of
+        Right a | Authz.validStructuredResource a -> pure a
+        Left Catalog.CatalogueUnavailable -> throwError (InternalErrorAE "resource catalogue unavailable")
+        _ -> throwError UnauthorizedAE
+      inserted <- db pool reserveStmt (who.uid,request_id req,jsonText raw,ar.grantUid,who.eid,jsonText ar.resource)
+      when (inserted/=Nothing) $ liftIO $ void $ forkIO $
+        runOnce pool (httpManager_Ctxt env) who.uid req (T.unpack ar.functionD.endpoint) (encodeUtf8 ar.credential)
       readCurrent
 structuredHandler _ _ = throwError UnauthorizedAE
 
 -- One billable attempt. The existing provider service's auth lookup supplies
 -- credentials, but the old generic invocation endpoint is not used for this
 -- workflow because it does not support caller-generated durable identities.
-runOnce :: Pool.Pool -> Int32 -> ModelRequest -> BS.ByteString -> IO ()
-runOnce pool account req secret = do
-  outcome <- timeout (75*1000000) (try (callProvider req secret)) :: IO (Maybe (Either H.HttpException (Either (Text,Text) ProviderResult)))
+runOnce :: Pool.Pool -> H.Manager -> Int32 -> ModelRequest -> String -> BS.ByteString -> IO ()
+runOnce pool mgr account req endpoint secret = do
+  outcome <- trySync (callProvider mgr req endpoint secret)
   let (st,val,code) = case outcome of
-        Just (Right (Right r)) -> ("completed",Just (jsonText r),Nothing)
-        Just (Right (Left (s,c))) -> (s,Nothing,Just c)
-        _ -> ("unknown",Nothing,Just "provider_outcome_unknown")
-  -- A lost DB acknowledgement does not justify another provider request.
+        Right (Right r) -> ("completed",Just (jsonText r),Nothing)
+        Right (Left (s,c)) -> (s,Nothing,Just c)
+        Left _ -> ("unknown",Nothing,Just "provider_outcome_unknown")
   void (Pool.use pool (HS.statement (account,request_id req,st,val,code) settleStmt))
 
-
-callProvider :: ModelRequest -> BS.ByteString -> IO (Either (Text,Text) ProviderResult)
-callProvider req secret = do
-  mgr <- H.newManager tlsManagerSettings
-  base <- H.parseRequest "POST https://api.openai.com/v1/responses"
-  let
-    payload=object ["model" .= model req,"instructions" .= instructions,"input" .= jsonText (input req),
+callProvider :: H.Manager -> ModelRequest -> String -> BS.ByteString -> IO (Either (Text,Text) ProviderResult)
+callProvider mgr req endpoint secret = do
+  let payload=object ["model" .= model req,"instructions" .= instructions,"input" .= jsonText (input req),
         "store" .= False,"max_output_tokens" .= (2048::Int),
         "text" .= object ["format" .= object ["type" .= ("json_schema"::Text),"name" .= ("silverctrl_intelligence"::Text),"strict" .= True,"schema" .= outputSchema]]]
-  putStrLn $ "@[callProvider] payload: " <> show payload
-  putStrLn $ "@[callProvider] secret: " <> show secret
-  putStrLn $ "@[callProvider] request_id: " <> show (request_id req)
-  response <- H.httpLbs (base {H.requestHeaders=[("Authorization","Bearer "<>secret),("Content-Type","application/json"),("X-Client-Request-Id",encodeUtf8 (U.toText (request_id req)))],
-     H.requestBody=H.RequestBodyLBS (encode payload),H.redirectCount=0,H.responseTimeout=H.responseTimeoutMicro (70*1000000),
-     H.checkResponse= \_ _ -> pure ()}) mgr
-  let status=statusCode (H.responseStatus response); body=H.responseBody response
-  pure $ if status==200 && LBS.length body<=1048576 then
-    case eitherDecode body >>= parseEither parseProvider of
+  response <- postJson mgr endpoint [("Authorization","Bearer "<>secret),("X-Client-Request-Id",encodeUtf8 (U.toText (request_id req)))] (70*1000000) 1048576 payload
+  pure $ case response of
+    Right (HttpReply 200 body) -> case eitherDecodeStrict' body >>= parseEither parseProvider of
       Right r | validateProvider req r -> Right r
       _ -> Left ("failed","provider_response_invalid_or_refused")
-    else if status `elem` [400,401,403,404,422] then Left ("failed","provider_request_rejected")
-    else Left ("unknown","provider_outcome_unknown")
+    Right (HttpReply status _) | status `elem` [400,401,403,404,422] -> Left ("failed","provider_request_rejected")
+    _ -> Left ("unknown","provider_outcome_unknown")
 
 
 parseProvider :: Value -> Parser ProviderResult

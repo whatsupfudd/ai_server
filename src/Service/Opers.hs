@@ -25,25 +25,34 @@ import qualified Service.Flux as Flx
 import Service.Http (trySync)
 import Service.Result (StoredResult(..), planResult)
 import Service.Types
+import Service.Catalog (ResourceError(..), AuthorizedResource(..), serializeAuthorized)
+import qualified Service.Authorization as Authz
 
 processInvocation :: At.AppEnv -> At.ClientInfo -> Rq.InvokeRequest
-  -> IO (Either String Rr.InvokeResponse)
-processInvocation appEnv clientInfo request = do
-  rez <- Db.serializeInvocation appEnv.pgPool_Ctxt clientInfo.uid request Nothing
-  case rez of
-    Left _ -> pure (Left "request persistence failed")
-    Right tranz -> do
-      -- Do not expose SQL errors, credentials or provider payloads.
-      context <- trySync $ buildServiceContext appEnv.serviceDefs_Ctxt
-        appEnv.pgPool_Ctxt appEnv.s3Storage_Ctxt appEnv.httpManager_Ctxt request.function
-      case context of
-        Left _ -> recordFailure appEnv.pgPool_Ctxt tranz "context resolution failed"
-        Right (Left _) -> recordFailure appEnv.pgPool_Ctxt tranz "service unavailable"
-        Right (Right srvCtxt) -> do
-          launched <- trySync $ forkIO (runInvocation srvCtxt request tranz)
-          case launched of
-            Left _ -> recordFailure appEnv.pgPool_Ctxt tranz "worker launch failed"
-            Right _ -> pure (Right tranz)
+  -> IO (Either ResourceError Rr.InvokeResponse)
+processInvocation env who request = do
+  authorized <- trySync (Authz.authorizeInvocation env who request)
+  case authorized of
+    Left _ -> pure (Left CatalogueUnavailable)
+    Right (Left e) -> pure (Left e)
+    Right (Right ar) -> case Authz.prepareLegacy ar.resource request of
+      Left e -> pure (Left e)
+      Right prepared -> do
+        let ctx = Authz.contextFor env ar
+        if requiresStorage ctx && maybe True (const False) ctx.s3Conn
+          then pure (Left ResourceUnavailable)
+          else do
+            admitted <- trySync (serializeAuthorized env.pgPool_Ctxt who.uid who.eid ar prepared)
+            case admitted of
+              Left _ -> pure (Left CatalogueUnavailable)
+              Right (Left e) -> pure (Left e)
+              Right (Right tranz) -> do
+                launched <- trySync $ forkIO (runInvocation ctx prepared tranz)
+                case launched of
+                  Left _ -> do
+                    failed <- recordFailure env.pgPool_Ctxt tranz "worker launch failed"
+                    pure $ either (const (Left CatalogueUnavailable)) Right failed
+                  Right _ -> pure (Right tranz)
 
 -- Keep the original public helper, used by the legacy service registry.
 findServiceForFunction :: Map Text TopDescription -> UUID
@@ -56,22 +65,8 @@ findServiceForFunction descriptions fctID = findDesc (Mp.elems descriptions)
     Nothing -> findDesc ds
     Just f -> Just (d, f)
 
-buildServiceContext :: Map Text TopDescription -> Pool -> Maybe Ast.S3Conn
-  -> Hc.Manager -> UUID -> IO (Either String ServiceContext)
-buildServiceContext descriptions dbPool s3Conn manager targetFct =
-  case findServiceForFunction descriptions targetFct of
-    Nothing -> pure (Left "unknown function")
-    Just (serviceD, functionD) -> do
-      -- LEGACY ONLY: AIS-EXP-01 replaces this with user/resource grants.
-      -- Do not enable a shared commercial deployment on this path yet.
-      auth <- Sdb.getAuthForServiceID dbPool serviceD.id "-system"
-      pure $ case auth of
-        Right (Just (label, secret, 1)) -> Right ServiceContext {
-              label = label, serviceD = serviceD, functionD = functionD
-            , apiKey = Te.encodeUtf8 secret, dbPool = dbPool
-            , s3Conn = s3Conn, httpManager = manager
-            }
-        _ -> Left "no supported active credential"
+-- Context construction is now exclusively via Service.Authorization.contextFor
+-- after DB-backed authorization. The former -system fallback is removed.
 
 recordFailure :: Pool -> Rr.InvokeResponse -> Text -> IO (Either String Rr.InvokeResponse)
 recordFailure pool tranz note = do

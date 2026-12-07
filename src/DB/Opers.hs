@@ -33,48 +33,43 @@ import qualified Api.ResponseTypes as Rr
 checkValidClient :: Pool -> ClientInfo -> IO (Either String Bool)
 checkValidClient dbPool clientInfo = do
   now <- getCurrentTime
-  if clientInfo.expiry <= now then pure (Right False) else do
-    rez <- use dbPool $ statement (clientInfo.uid, clientInfo.eid) [TH.singletonStatement|
-      select exists (
-        select 1 from account a join cconnection c on c.account_fk = a.uid
-        where a.uid = $1::int4 and a.eid = $2::uuid
-          and not exists (select 1 from ccancel x where x.connection_fk = c.uid)
-      )::bool
-    |]
-    pure $ case rez of
-      Left _ -> Left "client lookup failed"
-      Right valid -> Right valid
-
+  case clientInfo.sessionEId of
+    Nothing -> pure (Right False)
+    Just sid | clientInfo.expiry <= now -> pure (Right False)
+    Just sid -> do
+      rez <- use dbPool $ statement (clientInfo.uid, clientInfo.eid, sid) [TH.singletonStatement|
+        select exists (
+          select 1 from account a join cconnection c on c.account_fk=a.uid
+          where a.uid=$1::int4 and a.eid=$2::uuid and a.status=1
+            and c.session_eid=$3::uuid
+            and not exists (select 1 from ccancel x where x.connection_fk=c.uid)
+            and exists (select 1 from authentication au where au.account_fk=a.uid and au.status=1 and au.method in (1,2))
+        )::bool
+      |]
+      pure $ either (const (Left "client lookup failed")) Right rez
 
 authUserFromNameSecret :: Pool -> (Text, Text) -> IO (Either String (Maybe (Int32, UUID)))
 authUserFromNameSecret dbPool (name, secret) = do
-  rezA <- use dbPool $ statement (name, secret) [TH.maybeStatement|
-    select a.uid::int4, a.eid::uuid
-    from account a
-    join authentication b on b.account_fk = a.uid
-    where a.name = $1::text and b.method = 1 and b.secret = $2::text and b.status = 1
+  rez <- use dbPool $ statement (name,secret) [TH.maybeStatement|
+    select a.uid::int4,a.eid::uuid from account a
+    where a.name=$1::text and a.status=1 and exists (
+      select 1 from authentication b where b.account_fk=a.uid and b.status=1
+        and ((b.method=1 and b.secret=$2::text) or
+             (b.method=2 and b.secret=encode(sha256(convert_to($2::text,'UTF8')),'hex')))
+    )
   |]
-  case rezA of
-    Left err -> do
-      pure . Left $ "@[authUserFromNameSecret] select err: " <> show err
-    Right (Just ids) -> do
-      pure . Right $ Just ids
-    Right Nothing ->
-      pure . Right $ Nothing
+  pure $ either (const (Left "authentication lookup failed")) Right rez
 
-
-startNewConnection :: Pool -> Int32 -> Text -> IO (Either String Int32)
-startNewConnection dbPool accountID token = do
-  rezA <- use dbPool $ statement (accountID, token) [TH.singletonStatement|
-    insert into cconnection (account_fk, token) values ($1::int4, $2::text)
+-- The JWT already carries the signed random session identity. Persist only a
+-- digest of new JWTs; historical connection tokens are not used to authorize.
+startNewConnection :: Pool -> Int32 -> UUID -> Text -> IO (Either String Int32)
+startNewConnection dbPool accountID sid token = do
+  rez <- use dbPool $ statement (accountID,sid,token) [TH.singletonStatement|
+    insert into cconnection (account_fk,session_eid,token)
+    values ($1::int4,$2::uuid,encode(sha256(convert_to($3::text,'UTF8')),'hex'))
     returning uid::int4
   |]
-  case rezA of
-    Left err -> do
-      pure . Left $ "@[startNewConnection] err: " <> show err
-    Right uid ->
-      pure . Right $ uid
-
+  pure $ either (const (Left "connection creation failed")) Right rez
 
 data TestTranz = TestTranz {
   aField :: Text
@@ -98,7 +93,7 @@ create table if not exists crequest (
 
 serializeInvocation :: Pool -> Int32 -> Rq.InvokeRequest -> Maybe Ae.Value -> IO (Either String Rr.InvokeResponse)
 serializeInvocation pgPool accountID request mbResult = do
-  rezA <- use pgPool $ statement (accountID, request.function, request.parameters) [TH.singletonStatement|
+  rezA <- use pgPool $ statement (accountID, request.functionIR, request.parametersIR) [TH.singletonStatement|
     insert into crequest (account_fk, function_eid, params) values ($1::int4, $2::uuid, $3::jsonb)
     returning uid::int4, eid::uuid
   |]

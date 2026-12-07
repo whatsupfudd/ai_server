@@ -12,6 +12,16 @@ extra-source-files:
 - Support/001_sc_structured_request.sql
 - Support/register_structured_function.sql
 - ci/integrate_sc05.hs
+- ci/integrate_ais_exp01.hs
+- Support/002_ais_resource_catalogue.sql
+- Support/ais01_register_resource.sql
+- Support/ais01_bootstrap_openai.sql
+- Support/ais01_register_provider_account.sql
+- Support/ais01_create_user.sql
+- Support/ais01_grant.sql
+- Support/ais01_revoke_user.sql
+- Support/ais01_inspect.sql
+- Support/tests/ais01_catalogue.sql
 
 # Metadata used when publishing your package
 # synopsis:            Short description of your package

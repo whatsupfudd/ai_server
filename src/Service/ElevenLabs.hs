@@ -73,7 +73,7 @@ handleRequestFor :: ServiceContext -> Rq.InvokeRequest ->  IO (Either String [Se
 handleRequestFor srvCtxt request =
   case srvCtxt.functionD.label of
     "text_to_speech" -> do
-      case Ae.fromJSON request.parameters :: Ae.Result ParamContainer of
+      case Ae.fromJSON request.parametersIR :: Ae.Result ParamContainer of
         Ae.Error err -> do
           pure ()
           pure $ Left "Error parsing parameters"

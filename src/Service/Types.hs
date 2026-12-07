@@ -178,7 +178,7 @@ instance Ae.FromJSON ParamContainer where
 
 extractInvokeItems :: Rq.InvokeRequest -> Either String (Mp.Map Text Text, Text)
 extractInvokeItems request = do
-  case Ae.fromJSON request.parameters :: Ae.Result ParamContainer of
+  case Ae.fromJSON request.parametersIR :: Ae.Result ParamContainer of
     Ae.Error err ->
       let
         errMsg = "@[extractInvokeItems] Error parsing parameters: " <> err

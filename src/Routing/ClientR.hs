@@ -20,6 +20,7 @@ import Servant.Auth.Server (Auth, JWT, BasicAuth)
 import Api.Types (ClientInfo, Html)
 import qualified Api.RequestTypes as Rq
 import qualified Api.ResponseTypes as Rr
+import qualified Service.Catalog as Catalog
 
 
 
@@ -49,6 +50,7 @@ data ClientRoutes route = ClientRoutes {
     , updatePassword :: route :- ReqBody '[JSON] Rq.UpdatePassword :> Post '[JSON] Rr.ReplyClientRequest
     , updatePreferences :: route :- ReqBody '[JSON] Rq.UpdatePreferences :> Post '[JSON] Rr.ReplyClientRequest
     , listServices :: route :- "listServices" :> QueryParam' '[Optional] "filter" Text :> Get '[JSON] [Rr.ClientServiceDescriptor]
+    , listResources :: route :- "listResources" :> Get '[JSON] [Catalog.Resource]
   }
   deriving (Generic)
 

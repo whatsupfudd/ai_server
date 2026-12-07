@@ -13,6 +13,7 @@ import qualified Assets.Types as Ast
 import Service.Http
 import Service.Result
 import Service.Types
+import qualified AISExp01Spec as Exp01
 
 assert :: String -> Bool -> IO ()
 assert label ok = if ok then putStrLn ("PASS " <> label) else fail ("FAIL " <> label)
@@ -67,3 +68,4 @@ main = do
         _ -> fail "invalid result envelope"
     Left _ -> fail "mixed result lost"
   assert "unpersisted asset rejected" (case planResult [AssetSR (asset { Ast.uid = Nothing })] of Left _ -> True; _ -> False)
+  Exp01.runTests

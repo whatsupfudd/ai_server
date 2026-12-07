@@ -58,17 +58,17 @@ data OperationStatus = OperationStatus {
 
 -- | 4. Service invocation
 data InvokeRequest = InvokeRequest { 
-    function :: UUID
+    functionIR :: UUID
   , context :: Maybe UUID
-  , parameters :: Value
+  , parametersIR :: Value
   , content :: Value
   , files :: [UUID]
   , references :: [UUID]
   } deriving (Show, Eq, Generic, FromJSON)
 
 data ResourceRequest = ResourceRequest { 
-    function :: UUID
-  , parameters :: Value
+    functionRR :: UUID
+  , parametersRR :: Value
   } deriving (Show, Eq, Generic, FromJSON)
 
 -- | 5. Storage
