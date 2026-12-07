@@ -91,6 +91,8 @@ structuredConfigurationHandler :: AuthResult ClientInfo -> AIServerApp Value
 structuredConfigurationHandler (Authenticated who) = do
   env <- ask
   now <- liftIO getCurrentTime
+
+  -- TMP SC-WD06 vvv
   a <- liftIO (lookupEnv "AISERVER_SC_ACCOUNT")
   f <- liftIO (lookupEnv "AISERVER_SC_FUNCTION")
   m <- liftIO (lookupEnv "AISERVER_SC_MODEL")
@@ -98,11 +100,13 @@ structuredConfigurationHandler (Authenticated who) = do
   unless (account==Just who.uid && who.expiry>now) $ do
     liftIO $ hPutStrLn stderr ("@[structuredConfiguration] account mismatch: actual="<>show who.uid<>" expected="<>show account)
     throwError UnauthorizedAE
-  (fid,modelName) <- case (f >>= U.fromString,fmap T.pack m) of
-    (Just fid,Just modelName) | fid/=U.nil && not (T.null modelName) -> pure (fid,modelName)
+  -- TMP SC-WD06 ^^^
+  liftIO . putStrLn $ "@[structuredConfigurationHandler] account=" <> show env.serviceDefs_Ctxt 
+  (fid, modelName) <- case (f >>= U.fromString, T.pack <$> m) of
+    (Just fid, Just modelName) | fid /= U.nil && not (T.null modelName) -> pure (fid, modelName)
     _ -> throwError (InternalErrorAE "structured deployment not configured")
-  (service,fun) <- maybe (throwError (InternalErrorAE "structured function not registered")) pure
-    (Ops.findServiceForFunction (serviceDefs_Ctxt env) fid)
+  (service,fun) <- maybe (throwError (InternalErrorAE "structured function not registered")) pure (Ops.findServiceForFunction env.serviceDefs_Ctxt fid)
+  liftIO . putStrLn $ "@[structuredConfigurationHandler] service=" <> show service <> ";\n fun.label =" <> show fun.label
   unless (T.toLower service.name=="openai" && fun.label=="structured_intelligence")
     (throwError (InternalErrorAE "incorrect structured function"))
   {-

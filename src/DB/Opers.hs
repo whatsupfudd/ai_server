@@ -48,6 +48,7 @@ checkValidClient dbPool clientInfo = do
       |]
       pure $ either (const (Left "client lookup failed")) Right rez
 
+
 authUserFromNameSecret :: Pool -> (Text, Text) -> IO (Either String (Maybe (Int32, UUID)))
 authUserFromNameSecret dbPool (name, secret) = do
   rez <- use dbPool $ statement (name,secret) [TH.maybeStatement|
@@ -59,6 +60,7 @@ authUserFromNameSecret dbPool (name, secret) = do
     )
   |]
   pure $ either (const (Left "authentication lookup failed")) Right rez
+
 
 -- The JWT already carries the signed random session identity. Persist only a
 -- digest of new JWTs; historical connection tokens are not used to authorize.

@@ -37,8 +37,6 @@ loginUser :: LoginForm -> AIServerApp LoginResult
 loginUser request = do
   dbPool <- asks pgPool_Ctxt
   jwtInfo <- asks jwt_Ctxt
-  -- TODO: extract the session duration from the config:
-  -- eiRez <- authorizeNewSession dbPool jwtInfo request (secondsToDiffTime 86400)
   eiRez <- authorizeNewSession dbPool jwtInfo request (secondsToDiffTime 86400)
   case eiRez of
     Left errMsg -> do
