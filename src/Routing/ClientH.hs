@@ -139,7 +139,7 @@ repeatHandlers authResult = genericServerT $ Cr.RepeatRoutes {
 
 repeatOpHandler :: AuthResult ClientInfo -> Rq.RepeatRequest -> AIServerApp Rr.ReplyClientRequest
 repeatOpHandler authResult repeatRequest = do
-  pure () 
+  pure ()
   pure $ Rr.ReplyClientRequest "OK"
 
 
@@ -152,8 +152,11 @@ repeatOpHandler authResult repeatRequest = do
 invokeHandlers :: AuthResult ClientInfo -> ToServant Cr.InvokeRoutes (AsServerT AIServerApp)
 invokeHandlers authResult = genericServerT $ Cr.InvokeRoutes {
     getResource = getResourceHandler authResult
+    -- TMP SC-WD06 vvv
     , structured = SO.structuredHandler authResult
-  , getResponse = getResponseHandler authResult
+    , structuredConfiguration = SO.structuredConfigurationHandler authResult
+    -- TMP SC-WD06 ^^^
+    , getResponse = getResponseHandler authResult
   , invokeService = invokeServiceHandler authResult
   }
 
@@ -223,7 +226,7 @@ getResponseHandler authResult mbTid mbMode = do
                 , status = "ABORT"
                 , result = Ae.toJSON aResponse
               }
-            _ -> 
+            _ ->
               pure $ Rr.InvokeResponse {
                 requestID = 0
                 , requestEId = tid
@@ -283,7 +286,7 @@ retrieveHandlers authResult = genericServerT $ Cr.RetrieveRoutes {
 
 retrieveHandler :: AuthResult ClientInfo -> UUID -> AIServerApp Rr.InvokeResponse
 retrieveHandler authResult requestId = do
-  liftIO $ putStrLn $ "@[retrieveHandler] requestId: " <> show requestId 
+  liftIO $ putStrLn $ "@[retrieveHandler] requestId: " <> show requestId
   liftIO $ Rr.fakeServiceResponse (Ae.toJSON $ TestError "123" "@[retriveHandler] Can't decode payload") "ERROR"
 
 
@@ -297,17 +300,17 @@ storageHandlers authResult = genericServerT $ Cr.StorageRoutes {
 
 storagePutHandler :: AuthResult ClientInfo -> Rq.StoragePut -> AIServerApp Rr.ReplyClientRequest
 storagePutHandler authResult storagePut = do
-  pure () 
+  pure ()
   pure $ Rr.ReplyClientRequest "OK"
 
 storageGetHandler :: AuthResult ClientInfo -> UUID -> AIServerApp ByteString
 storageGetHandler authResult itemId = do
-  liftIO $ putStrLn $ "@[storageGetHandler] itemId: " <> show itemId 
+  liftIO $ putStrLn $ "@[storageGetHandler] itemId: " <> show itemId
   pure "OK"
 
 storageDelHandler :: AuthResult ClientInfo -> UUID -> AIServerApp Rr.ReplyClientRequest
 storageDelHandler authResult itemId = do
-  liftIO $ putStrLn $ "@[storageDelHandler] itemId: " <> show itemId 
+  liftIO $ putStrLn $ "@[storageDelHandler] itemId: " <> show itemId
   pure $ Rr.ReplyClientRequest "OK"
 
 

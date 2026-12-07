@@ -61,7 +61,10 @@ newtype RepeatRoutes route = RepeatRoutes {
 
 data InvokeRoutes route = InvokeRoutes {
   getResource :: route :- "resource" :> ReqBody '[JSON] Rq.ResourceRequest :> Post '[JSON] Rr.InvokeResponse
+  -- TMP SC-WD06 vvv
   , structured :: route :- "structured" :> ReqBody '[JSON] Ae.Value :> Post '[JSON] Ae.Value
+  , structuredConfiguration :: route :- "structured" :> "configuration" :> Get '[JSON] Ae.Value
+  -- TMP SC-WD06 ^^^
   , getResponse :: route :- "response" :> QueryParam "tid" UUID :> QueryParam' '[Optional] "mode" Text :> Get '[JSON] Rr.InvokeResponse
   , invokeService :: route :- ReqBody '[JSON] Rq.InvokeRequest :> Post '[JSON] Rr.InvokeResponse
   }
